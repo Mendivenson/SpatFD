@@ -18,7 +18,7 @@
 #' @param time Name of the column of `dat` with the time of each row: numbers,
 #'   dates (`Date`) or dates and times (`POSIXct`). If `dat` has no such
 #'   column, the rows are taken as equally spaced times `1, ..., n` in their
-#'   current order, and a message says so.
+#'   current order.
 #' @param id Name of the column of `coords` that identifies the sites, or
 #'   `NULL` to use the row names of `coords`. Two sites cannot have the same
 #'   coordinates.
@@ -30,7 +30,7 @@
 #' @param var Optional proportion of variance in `(0, 1]`. If given, the
 #'   smallest number of principal components whose cumulative explained
 #'   variance exceeds `var` is kept. If that proportion is not reached with
-#'   `nharm` components, `nharm` components are kept and a message is shown.
+#'   `nharm` components, `nharm` components are kept.
 #' @param name Name of the functional variable. Defaults to the name of the
 #'   object passed as `dat` (or the expression, if it is not a single
 #'   object). It is kept in the attribute `name` and used to name the scores.

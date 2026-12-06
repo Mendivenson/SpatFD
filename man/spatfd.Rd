@@ -30,7 +30,7 @@ when \code{id} is \code{NULL}, by the row names.}
 \item{time}{Name of the column of \code{dat} with the time of each row: numbers,
 dates (\code{Date}) or dates and times (\code{POSIXct}). If \code{dat} has no such
 column, the rows are taken as equally spaced times \verb{1, ..., n} in their
-current order, and a message says so.}
+current order.}
 
 \item{id}{Name of the column of \code{coords} that identifies the sites, or
 \code{NULL} to use the row names of \code{coords}. Two sites cannot have the same
@@ -48,7 +48,7 @@ greater than \code{nbasis}.}
 \item{var}{Optional proportion of variance in \verb{(0, 1]}. If given, the
 smallest number of principal components whose cumulative explained
 variance exceeds \code{var} is kept. If that proportion is not reached with
-\code{nharm} components, \code{nharm} components are kept and a message is shown.}
+\code{nharm} components, \code{nharm} components are kept.}
 
 \item{name}{Name of the functional variable. Defaults to the name of the
 object passed as \code{dat} (or the expression, if it is not a single

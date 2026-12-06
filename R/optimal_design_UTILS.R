@@ -78,16 +78,17 @@ progress_bar <- function(label, total, show){
 # que nunca se arman completas: solo las filas de las estaciones escogidas (y
 # sus diagonales), que son las que hacen falta.
 #
-# AGREGAR UN CANDIDATO A LA VEZ: Para un diseño C y un candidato i, con la
-# inversa por bloques de un elemento,
+# AGREGAR UN CANDIDATO A LA VEZ: Una estación nueva mide todos los campos del
+# grupo, así que el candidato i agrega m observaciones (una por campo). Para un
+# diseño C, con la inversa por bloques,
 #
-#     V(C + i) = V(C) + (Q_ii - 2 a' Q_Ci + a' Q_CC a) / s,   a = S_CC^-1 S_Ci,   s = S_ii - S_iC a
+#     V(C + i) = V(C) + traza( s^-1 (Q_ii - a' Q_Ci - Q_iC a + a' Q_CC a) ),
+#     a = S_CC^-1 S_Ci,   s = S_ii - S_iC a   (s y lo de adentro son m x m)
 #
 # y eso se calcula para TODOS los candidatos de una vez, con las filas de C. Es
-# lo que usan la búsqueda voraz y los intercambios. Vale para grupos de un solo
-# campo (lo común: cada score por separado, o la curva en 'lambda'); en grupos
-# de varios campos (scores con variogramas cruzados) cada candidato se evalúa
-# por separado, con matrices pequeñas.
+# lo que usan la búsqueda voraz y los intercambios. Es lo mismo con uno o con
+# varios campos (varias componentes o varias variables con variogramas
+# cruzados): con un campo, s es un número y la traza es una división.
 #
 # Devuelve dos funciones:
 #   value(C) -> V(C) para los índices de los candidatos de un diseño
@@ -117,8 +118,10 @@ design_cache <- function(systems, candidates, targets, show = FALSE){
       }))
     }
 
-    # Observaciones (filas de S y Q) de un conjunto de candidatos, en cada campo
-    obs <- function(C) as.vector(outer(C, (seq_len(m) - 1) * N, '+'))
+    # Observaciones (filas de S y Q) de un conjunto de candidatos, en cada campo,
+    # y las de todos los candidatos en el campo p
+    obs   <- function(C) as.vector(outer(C, (seq_len(m) - 1) * N, '+'))
+    field <- function(p) (p - 1) * N + seq_len(N)
 
     U <- do.call(cbind, lapply(fields, columns, points = candidates))      # (n + m) x (N m)
     B <- do.call(cbind, lapply(fields, columns, points = targets))         # (n + m) x (T m)
@@ -133,9 +136,18 @@ design_cache <- function(systems, candidates, targets, show = FALSE){
       bar$tick(length(rows))
     }
 
+    # Bloques m x m de la diagonal de S y de Q, de cada candidato: arreglos
+    # N x m x m. En S, D es el variograma en el origen de cada pareja de campos
     V0 <- sum(B * X)
-    dS <- -colSums(U * Y)                       # Diagonal de S (el variograma vale 0 en el origen)
-    dQ <- rowSums(R^2)                          # Diagonal de Q
+    dS <- dQ <- array(0, c(N, m, m))
+    for (p in seq_len(m)) {
+      for (q in seq_len(m)) {
+        origin     <- variogram_block(system$variograms[[p, q]], candidates[1, , drop = F], candidates[1, , drop = F])
+        dS[, p, q] <- origin[1, 1] - colSums(U[, field(p), drop = F] * Y[, field(q), drop = F])
+        dQ[, p, q] <- rowSums(R[field(p), , drop = F] * R[field(q), , drop = F])
+      }
+    }
+    tol <- 1e-10 * max(abs(dS))
 
     # Filas de S y Q de los candidatos C
     S_rows <- function(C) pairs(candidates[C, , drop = F], candidates) - crossprod(U[, obs(C), drop = F], Y)
@@ -152,28 +164,32 @@ design_cache <- function(systems, candidates, targets, show = FALSE){
 
     # V(C + i) en este grupo, para todos los candidatos i
     add <- function(C) {
-      if (m > 1) {
-        return(vapply(seq_len(N), function(i) if (i %in% C) Inf else value(c(C, i)), numeric(1)))
-      }
-
       if (length(C) == 0) {
-        s   <- dS
-        out <- V0 + dQ / s
+        base <- V0
+        s    <- dS
+        num  <- dQ
       } else {
         SC  <- S_rows(C)
         QC  <- Q_rows(C)
-        inv <- tryCatch(solve(SC[, C, drop = F]), error = function(e) NULL)
+        inv <- tryCatch(solve(SC[, obs(C), drop = F]), error = function(e) NULL)
         if (is.null(inv)) return(rep(Inf, N))
 
-        a   <- inv %*% SC                                         # Una columna a por candidato
-        s   <- dS - colSums(SC * a)
-        num <- dQ - 2 * colSums(a * QC) + colSums(a * (QC[, C, drop = F] %*% a))
-        out <- V0 + sum(inv * QC[, C, drop = F]) + num / s
+        a    <- inv %*% SC                                        # m columnas a por candidato
+        aQ   <- QC[, obs(C), drop = F] %*% a
+        base <- V0 + sum(inv * QC[, obs(C), drop = F])
+        s    <- num <- dS
+        for (p in seq_len(m)) {
+          for (q in seq_len(m)) {
+            P <- field(p)
+            Q <- field(q)
+            s[, p, q]   <- dS[, p, q] - colSums(SC[, P, drop = F] * a[, Q, drop = F])
+            num[, p, q] <- dQ[, p, q] - colSums(a[, P, drop = F] * QC[, Q, drop = F]) -
+                           colSums(QC[, P, drop = F] * a[, Q, drop = F]) + colSums(a[, P, drop = F] * aQ[, Q, drop = F])
+          }
+        }
       }
 
-      # Agregar una estación solo puede bajar la varianza: s < 0. Un s casi cero
-      # es un candidato que no se puede agregar (por ejemplo, encima de otro)
-      out[s > -1e-10 * max(abs(dS))] <- Inf
+      out    <- base + block_trace(s, num, tol)
       out[C] <- Inf
       out
     }
@@ -183,6 +199,35 @@ design_cache <- function(systems, candidates, targets, show = FALSE){
 
   list(value = function(C) sum(vapply(parts, function(part) part$value(C), numeric(1))),
        add   = function(C) Reduce(`+`, lapply(parts, function(part) part$add(C))))
+}
+
+# TRAZA POR BLOQUES: Para cada candidato, traza(s^-1 num), con s y num
+# bloques m x m guardados en arreglos N x m x m. Gauss-Jordan sobre todos los
+# candidatos a la vez, sin pivoteo: agregar una estación solo puede bajar la
+# varianza, así que s es definida negativa y todos sus pivotes son negativos.
+# Un pivote casi cero o positivo es un candidato que no se puede agregar (por
+# ejemplo, encima de otro): vale Inf.
+block_trace <- function(s, num, tol){
+  m   <- dim(s)[2]
+  bad <- logical(dim(s)[1])
+
+  for (k in seq_len(m)) {
+    pivot <- s[, k, k]
+    bad   <- bad | !(pivot < -tol)
+    pivot[bad] <- -1
+
+    s[, k, ]   <- s[, k, ] / pivot
+    num[, k, ] <- num[, k, ] / pivot
+    for (r in seq_len(m)[-k]) {
+      f          <- s[, r, k]
+      s[, r, ]   <- s[, r, ] - f * s[, k, ]
+      num[, r, ] <- num[, r, ] - f * num[, k, ]
+    }
+  }
+
+  out      <- Reduce(`+`, lapply(seq_len(m), function(p) num[, p, p]))
+  out[bad] <- Inf
+  out
 }
 
 # BÚSQUEDA VORAZ: Agrega las estaciones una por una; cada vez escoge, entre los

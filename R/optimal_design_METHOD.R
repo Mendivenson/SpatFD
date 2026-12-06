@@ -18,7 +18,8 @@
 #' @export
 print.SpatFDdesign <- function(x, ...){
   cat('\n------------- Optimal design -------------\n')
-  cat('Variable: ', attr(x, 'variable'), ' - Method: ', attr(x, 'method'), ' (ordinary kriging)\n', sep = '')
+  cat(if (length(attr(x, 'variable')) > 1) 'Variables: ' else 'Variable: ',
+      paste(attr(x, 'variable'), collapse = ', '), ' - Method: ', attr(x, 'method'), ' (ordinary kriging)\n', sep = '')
   cat('\nNew stations:\n')
   print(x$new_stations)
   cat('\nTotal prediction variance over the', nrow(attr(x, 'targets')), 'target points:\n')

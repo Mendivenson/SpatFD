@@ -6,9 +6,10 @@
 #' precisely as possible at a set of target points, given a model of the
 #' variable and the stations it already has.
 #'
-#' @param model An object of class `SpatFDmodel` with a single variable, as
-#'   returned by [spatfd_model()]. Its stations are the existing stations, and
-#'   its components and variograms are the ones of the design.
+#' @param model An object of class `SpatFDmodel` with one or more variables,
+#'   as returned by [spatfd_model()]. The stations of all its variables are
+#'   the existing stations, and its components and variograms are the ones of
+#'   the design.
 #' @param k Number of new stations.
 #' @param targets Where the prediction should be precise: a numeric matrix or
 #'   data frame with the coordinates of the target points, or a map, an `sf`
@@ -40,6 +41,14 @@
 #' not depend on the observed values, only on where the stations are, so a
 #' design can be evaluated before measuring.
 #'
+#' **Several variables.** The criterion is the same: \eqn{V} adds up the
+#' prediction variances of the curves of all the variables, and each new
+#' station measures all of them. The variances come from predicting all the
+#' variables together (cokriging), so a new station also helps a variable
+#' through its cross variograms with the others. The variances are added in
+#' the units of each variable: when their scales are very different, the
+#' variable with the largest variance decides most of the design.
+#'
 #' **How it is searched.** Among the candidates, in two steps:
 #' \enumerate{
 #'   \item Greedy: the stations are added one at a time, each time the
@@ -55,9 +64,9 @@
 #' the existing stations and the variograms between candidates and targets)
 #' is computed once; evaluating a design then only inverts a small matrix of
 #' the size of the design. The time grows mostly with `candidate_size` and `k`;
-#' the target points are cheap. With the defaults, around ten seconds.
-#'
-#' Only models of a single variable are supported for now.
+#' the target points are cheap. With the defaults, around ten seconds. With
+#' cross variograms, the components they join are solved together and the
+#' time and memory grow with the square of how many they are.
 #'
 #' @return An object of class `SpatFDdesign`: a list with
 #' \describe{
@@ -94,7 +103,7 @@
 #' plot(design)
 #'
 #' @export
-optimal_design <- function(model,                      # Modelo de una variable, ver spatfd_model()
+optimal_design <- function(model,                      # Modelo de una o varias variables, ver spatfd_model()
                            k,                          # Número de estaciones nuevas
                            targets,                    # Puntos objetivo (coordenadas o mapa)
                            candidates = 'random',      # Candidatos (coordenadas o 'random')
@@ -113,11 +122,10 @@ optimal_design <- function(model,                      # Modelo de una variable,
   )
   method <- match.arg(method, c('scores', 'lambda'))
 
-  data <- get_model_data(model)
-  if (length(data) > 1) {
-    stop('optimal_design() only supports models of a single variable for now', call. = F)
-  }
-  stations    <- get_coords(data[[1]])
+  # ESTACIONES EXISTENTES: Las de todas las variables (cada una puede tener
+  # las suyas); una estación nueva mide todas las variables
+  data        <- get_model_data(model)
+  stations    <- unique(do.call(rbind, lapply(data, get_coords)))
   coord_names <- colnames(stations)
 
   # PUNTOS OBJETIVO: Coordenadas, o una grilla regular sobre un mapa

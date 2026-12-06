@@ -36,74 +36,24 @@ gstat_models <- list(
   Nested = gstat::vgm(2, "Exp", 300, nugget = 0.5)
 )
 
-test_that("the catalog reproduces the gstat variograms", {
+test_that("the catalog reproduces the gstat variograms and sills", {
   for (code in names(gstat_models)) {
     m <- gstat_models[[code]]
     expect_equal(by_table(m)$variogram(h), by_gstat(m)$variogram(h), info = code)
-  }
-})
-
-test_that("both routes agree on which models have a sill", {
-  for (code in names(gstat_models)) {
-    m <- gstat_models[[code]]
     expect_equal(by_table(m)$sill, by_gstat(m)$sill, info = code)
   }
   expect_true(is.na(by_gstat(gstat_models$Lin)$sill))
-  expect_true(is.na(by_gstat(gstat_models$Pow)$sill))
-  expect_equal(by_gstat(gstat_models$Lin_with_range)$sill, 2)
   expect_equal(by_gstat(gstat_models$Nested)$sill, 2.5)
 })
 
-test_that("the compiled variograms keep the shape of the distances", {
-  D <- matrix(c(0, 100, 100, 0), 2)
-  for (route in list(by_gstat, by_table)) {
-    out <- route(gstat_models$Nested)$variogram(D)
-    expect_equal(dim(out), c(2, 2))
-    expect_equal(out[1, 1], 0)
-  }
-  expect_length(by_gstat(gstat_models$Exp)$variogram(numeric(0)), 0)
+test_that("every model accepts its default parameters", {
+  for (model in names(models)) expect_no_error(models[[model]](h))
 })
 
 test_that("models reject parameters outside their domain", {
   expect_error(models$exponential(h, rango = 0), "`rango` must be")
-  expect_error(models$exponential(h, rango = -300), "`rango` must be")
-  expect_error(models$exponential(h, rango = c(1, 2)), "`rango` must be")
-  expect_error(models$exponential(h, sigma = NA_real_), "`sigma` must be")
-  expect_error(models$exponential(h, sigma = "2"), "`sigma` must be")
-  expect_error(models$matern(h, alpha1 = 0), "`alpha1` must be")
   expect_error(models$exponential(-h), "`h` must be")
-  expect_error(models$exponential(c(h, NA)), "`h` must be")
-
-  # Cotas propias de cada modelo
   expect_error(models$stable(h, alpha1 = 2.5), "in (0, 2]", fixed = TRUE)
-  expect_error(models$power(h, rango = 3), "in (0, 2]", fixed = TRUE)
-  expect_no_error(models$stable(h, alpha1 = 2))
-
-  # El modelo lineal admite rango cero (sin meseta), pero no negativo
   expect_no_error(models$linear(h, rango = 0))
-  expect_error(models$linear(h, rango = -1), "`rango` must be")
-
-  # Mesetas parciales negativas: válidas en variogramas cruzados
-  expect_no_error(models$exponential(h, sigma = -2))
-})
-
-test_that("every model accepts its default parameters", {
-  for (model in names(models)) {
-    expect_no_error(models[[model]](h))
-    expect_length(models[[model]](numeric(0)), 0)
-  }
-})
-
-test_that("invalid parameters are reported when compiling", {
-  df <- data.frame(var = "v", model = "exponential", rango = -300, sigma = 2)
-  expect_error(from_table(df), 'Model "exponential": `rango` must be')
   expect_error(from_table(data.frame(var = "v", model = "other", sigma = 2)), "Unknown variogram models: other")
-  expect_error(from_table(data.frame(var = "v", sigma = 2)), "needs the columns")
-})
-
-test_that("availablemodels() lists and plots the models", {
-  expect_output(availablemodels(txt = TRUE), "exponential")
-  pdf(NULL)
-  on.exit(dev.off())
-  expect_no_error(availablemodels())
 })

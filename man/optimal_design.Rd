@@ -16,9 +16,10 @@ optimal_design(
 )
 }
 \arguments{
-\item{model}{An object of class \code{SpatFDmodel} with a single variable, as
-returned by \code{\link[=spatfd_model]{spatfd_model()}}. Its stations are the existing stations, and
-its components and variograms are the ones of the design.}
+\item{model}{An object of class \code{SpatFDmodel} with one or more variables,
+as returned by \code{\link[=spatfd_model]{spatfd_model()}}. The stations of all its variables are
+the existing stations, and its components and variograms are the ones of
+the design.}
 
 \item{k}{Number of new stations.}
 
@@ -73,6 +74,14 @@ the scores; with \code{"lambda"}, the variance of the curve. The variance does
 not depend on the observed values, only on where the stations are, so a
 design can be evaluated before measuring.
 
+\strong{Several variables.} The criterion is the same: \eqn{V} adds up the
+prediction variances of the curves of all the variables, and each new
+station measures all of them. The variances come from predicting all the
+variables together (cokriging), so a new station also helps a variable
+through its cross variograms with the others. The variances are added in
+the units of each variable: when their scales are very different, the
+variable with the largest variance decides most of the design.
+
 \strong{How it is searched.} Among the candidates, in two steps:
 \enumerate{
 \item Greedy: the stations are added one at a time, each time the
@@ -88,9 +97,9 @@ design.
 the existing stations and the variograms between candidates and targets)
 is computed once; evaluating a design then only inverts a small matrix of
 the size of the design. The time grows mostly with \code{candidate_size} and \code{k};
-the target points are cheap. With the defaults, around ten seconds.
-
-Only models of a single variable are supported for now.
+the target points are cheap. With the defaults, around ten seconds. With
+cross variograms, the components they join are solved together and the
+time and memory grow with the square of how many they are.
 }
 \examples{
 set.seed(1)
