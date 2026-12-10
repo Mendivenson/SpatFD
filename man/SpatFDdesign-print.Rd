@@ -23,7 +23,7 @@
 }
 \description{
 \code{print()} shows the new stations and how the total prediction variance
-decreased. \code{plot()} draws the candidates in grey, the existing stations in
+decreased. \code{plot()} draws the candidates as light empty circles, the existing stations in
 black, the new stations in red, numbered in the order they were added, and,
 when the targets were given as a map, the map.
 }

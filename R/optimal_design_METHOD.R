@@ -3,7 +3,7 @@
 #' Print and plot a SpatFDdesign object
 #'
 #' `print()` shows the new stations and how the total prediction variance
-#' decreased. `plot()` draws the candidates in grey, the existing stations in
+#' decreased. `plot()` draws the candidates as light empty circles, the existing stations in
 #' black, the new stations in red, numbered in the order they were added, and,
 #' when the targets were given as a map, the map.
 #'
@@ -51,12 +51,17 @@ plot.SpatFDdesign <- function(x, main = NULL, ...){
     plot(sf::st_geometry(map), add = TRUE, border = 'grey50')
   }
 
-  points(candidates, pch = 20, cex = 0.5, col = 'grey60')
-  points(stations, pch = 19, col = 'black')
-  points(x$new_stations, pch = 19, col = 'red', cex = 1.3)
+  # LEGIBILIDAD: Las candidatas pueden ser miles: círculos vacíos y
+  # translúcidos, de fondo. Las estaciones van encima, rellenas y con borde
+  # blanco para que se distingan sobre las candidatas
+  candidate <- grDevices::adjustcolor('grey20', alpha.f = 0.3)
+  points(candidates, pch = 1, cex = 0.45, col = candidate)
+  points(stations, pch = 21, bg = 'black', col = 'white', cex = 1.2, lwd = 1.2)
+  points(x$new_stations, pch = 21, bg = 'red', col = 'white', cex = 1.6, lwd = 1.5)
   text(x$new_stations, labels = seq_len(nrow(x$new_stations)), pos = 3, col = 'red', font = 2)
 
-  legend('topright', bty = 'n', cex = 0.85, pch = c(19, 19, 20), col = c('black', 'red', 'grey60'),
+  legend('topright', bty = 'n', cex = 0.85, pch = c(21, 21, 1), col = c('white', 'white', candidate),
+         pt.bg = c('black', 'red', NA), pt.cex = c(1.2, 1.6, 0.8),
          legend = c('existing stations', 'new stations', 'candidates'))
 
   invisible(x)
