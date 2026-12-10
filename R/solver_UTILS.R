@@ -89,10 +89,37 @@ solver_system <- function(fields, sites, variograms){
 
   solver_check(Gamma, F)
 
-  A <- rbind(cbind(Gamma, F),
+  # ESCALA: Gamma se divide por su mayor valor antes de factorizar. Con
+  # variogramas grandes (scores de miles), la columna de unos de F parece
+  # dependiente frente a Gamma y qr() declara el sistema singular. Ver
+  # solver_coef() para volver a la solución del sistema original.
+  scale <- max(abs(Gamma))
+  if (scale == 0) scale <- 1
+
+  A <- rbind(cbind(Gamma / scale, F),
              cbind(t(F), matrix(0, length(fields), length(fields))))
 
-  list(fields = fields, sites = sites, variograms = variograms, rows = rows, qr = qr(A))
+  list(fields = fields, sites = sites, variograms = variograms, rows = rows,
+       scale = scale, qr = qr(A))
+}
+
+# SOLUCIÓN DEL SISTEMA ORIGINAL: Para un lado derecho rhs = [G0; E] (variogramas
+# y restricciones), resuelve el sistema escalado
+#
+#     | Gamma/s  F | | W   |   | G0/s |
+#     | F'       0 | | M/s | = | E    |
+#
+# y devuelve [W; M], la solución del sistema sin escalar: los pesos no cambian
+# y los multiplicadores se multiplican por s.
+solver_coef <- function(system, rhs){
+  n      <- length(unlist(system$rows))
+  w      <- seq_len(n)
+  scaled <- rhs
+  scaled[w, ] <- rhs[w, , drop = F] / system$scale
+
+  solution <- qr.coef(system$qr, scaled)
+  solution[-w, ] <- solution[-w, , drop = F] * system$scale
+  solution
 }
 
 # VALIDEZ: El modelo es válido en los sitios observados si toda combinación de
@@ -139,7 +166,7 @@ solver_solve <- function(system, newcoords){
     E  <- matrix(as.numeric(fields == target), k, m)
 
     rhs      <- rbind(G0, E)
-    solution <- qr.coef(system$qr, rhs)
+    solution <- solver_coef(system, rhs)
 
     # VARIANZA: sum(pesos * variogramas) + multiplicador del campo que se predice
     list(weights  = solution[seq_len(n), , drop = F],

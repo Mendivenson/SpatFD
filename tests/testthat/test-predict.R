@@ -35,6 +35,23 @@ test_that("the scores are cokriged as gstat does, with sites of their own", {
   }
 })
 
+test_that("large variograms do not make the system singular", {
+  # Scores de miles: variogramas del orden de 10^7 frente a las restricciones (unos)
+  dat <- sim_data(sites, 1)
+  dat[, -1] <- dat[, -1] * 1000
+  big   <- spatfd(dat, coords, basis = "fourier", nbasis = 11, nharm = 2, name = "a")
+  model <- list(a.PC1 = gstat::vgm(2e7, "Exp", 0.4, nugget = 1e6),
+                a.PC2 = gstat::vgm(2e6, "Sph", 0.6))
+  k <- krige_scores(spatfd_model(big, model = model), new)
+  g <- to_gstat(big)
+  for (id in c("a.PC1", "a.PC2")) {
+    ref <- gstat::krige(stats::as.formula(paste(id, "~ 1")), g$data[[id]]$data, new_sp,
+                        model = model[[id]], debug.level = 0)
+    expect_equal(unname(k$pred[, id]), ref$var1.pred, info = id)
+    expect_equal(unname(k$variance[, id]), ref$var1.var, info = id)
+  }
+})
+
 # ============================== CURVAS ========================================
 test_that("predict() rebuilds the curves from the predicted scores", {
   p   <- predict(m, new)

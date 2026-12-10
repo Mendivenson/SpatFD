@@ -3,3 +3,4 @@
 ^readme\.md$
 ^.*\.Rproj$
 ^\.Rproj\.user$
+^RJournal$

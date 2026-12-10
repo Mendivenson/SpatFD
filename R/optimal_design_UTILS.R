@@ -125,8 +125,8 @@ design_cache <- function(systems, candidates, targets, show = FALSE){
 
     U <- do.call(cbind, lapply(fields, columns, points = candidates))      # (n + m) x (N m)
     B <- do.call(cbind, lapply(fields, columns, points = targets))         # (n + m) x (T m)
-    X <- qr.coef(system$qr, B)                                             # A^-1 b
-    Y <- qr.coef(system$qr, U)                                             # A^-1 U
+    X <- solver_coef(system, B)                                            # A^-1 b
+    Y <- solver_coef(system, U)                                            # A^-1 U
 
     # R, (N m) x (T m), por bloques de 1000 candidatos: así la memoria no se
     # multiplica con las copias temporales de los variogramas
