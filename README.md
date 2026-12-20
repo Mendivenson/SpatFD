@@ -75,15 +75,24 @@ summary(pm10)
 plot(pm10)                  # Smoothed curves
 plot(pm10, mode = 'pca')    # Principal components
 
-# 2. Variograms of the scores, fitted with gstat (linear model of coregionalization)
-g       <- to_gstat(pm10, no2, pcs = c(PM10 = 2, NO2 = 1))
-inicial <- vgm(1, 'Exp', 12000, nugget = 1)
-ajuste  <- fit.lmc(variogram(g), g, inicial, fit.method = 6, correct.diagonal = 1.01)
+# 2. Variograms of the scores, fitted with gstat. With 13 PM10 stations, wider lags (4.5 km)
+#    than gstat's default keep enough pairs per lag.
+#    First components of PM10 and NO2: linear model of coregionalization
+g1  <- to_gstat(pm10, no2, pcs = c(PM10 = 1, NO2 = 1))
+v1  <- variogram(g1, width = 4500, cutoff = 27000)
+v1  <- v1[v1$dist > 0, ]    # Drop the cross semivariance of collocated stations
+lmc <- fit.lmc(v1, g1, vgm(1, 'Sph', 20000, nugget = 1), fit.method = 1, correct.diagonal = 1.01)
+
+#    Second component of PM10, on its own
+v2  <- variogram(to_gstat(pm10), width = 4500, cutoff = 27000)
+pc2 <- fit.variogram(v2[v2$id == 'PM10.PC2', ], vgm(NA, 'Sph', 20000, NA), fit.ranges = FALSE)
+
+variograms <- c(lmc$model, list(PM10.PC2 = pc2))
 
 # 3. Model: variables + fitted variograms
-modelo <- spatfd_model(pm10, no2, model = ajuste)
+modelo <- spatfd_model(pm10, no2, model = variograms)
 summary(modelo)
-plot(modelo)                # Empirical and fitted variograms
+plot(modelo, width = 4500, cutoff = 27000)   # Empirical and fitted variograms
 
 # 4. Functional cokriging at new sites and over a map
 sitios <- data.frame(X = c(482000, 490000, 500000),
@@ -99,7 +108,7 @@ plot(mapa, time = 100)      # Prediction and its variance
 
 # 5. Leave-one-out cross-validation: with and without cross-variograms
 sin_cruzados <- spatfd_model(pm10, no2,
-                             model = ajuste$model[c('PM10.PC1', 'PM10.PC2', 'NO2.PC1')])
+                             model = variograms[c('PM10.PC1', 'PM10.PC2', 'NO2.PC1')])
 validacion   <- leave_one_out(con_cruzados = modelo, sin_cruzados = sin_cruzados)
 validacion
 plot(validacion, variable = 'PM10')
@@ -127,9 +136,17 @@ plot(diseno)
 - [ ] **Simulation** of spatially correlated functional data, conditional and unconditional.
 - [ ] **Classification** (supervised) of spatially correlated functional data.
 - [ ] **Animated plots** of predictions over a map. `plot_animated()` exists as an experimental
-      function, but its results still need to be checked against the static maps.
+      function: its frames match the static maps at the same times, but by default they are
+      equally spaced times rather than the times of the data, and it still lacks tests.
 - [ ] Anisotropic variogram models.
 - [ ] Vignettes.
+
+## Development guide
+
+[`notas/guia.html`](notas/guia.html) (in Spanish, built from [`notas/guia.Rmd`](notas/guia.Rmd)) covers
+the use of every function, the architecture of the package, its internal tools (the kriging solver,
+the system matrix, the fast design criterion), the design decisions taken and how to continue the
+pending work. Download the HTML file and open it in a browser.
 
 ## Further reading
 

@@ -1,0 +1,624 @@
+---
+title: "SpatFD: guía de uso, arquitectura y desarrollo"
+subtitle: "Entrega del desarrollo del paquete"
+author: "Grupo de geoestadística funcional, Universidad Nacional de Colombia"
+date: "`r format(Sys.Date(), '%d de %B de %Y')`"
+lang: es
+output:
+  html_document:
+    css: unal.css
+    toc: true
+    toc_float: true
+    toc_depth: 2
+    number_sections: true
+    highlight: tango
+    df_print: kable
+    self_contained: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = '#>', fig.width = 9, fig.height = 4.5,
+                      fig.align = 'center', message = FALSE, warning = TRUE)
+
+# La guía se compila con el código del repositorio (también las funciones
+# internas), no con el paquete instalado
+pkgload::load_all('..', quiet = TRUE)
+suppressMessages(library(gstat))
+```
+
+# Sobre esta guía {-}
+
+Esta guía documenta la entrega del desarrollo de SpatFD: cómo se **usa**, cómo está construido por
+dentro (**arquitectura**), con qué **filosofía** se desarrolló y qué **trabajo futuro** queda pendiente.
+No repite la teoría de geoestadística funcional en la que se basa el paquete; se concentra en cómo está
+implementada.
+
+Todo el código se ejecuta al compilarla, con el código del repositorio cargado con
+`pkgload::load_all()`; por eso las funciones internas se llaman directamente (`solver_system()`, …).
+Con el paquete instalado se llaman con tres puntos: `SpatFD:::solver_system()`. Para compilarla, desde
+la carpeta `notas/`: `rmarkdown::render('guia.Rmd')` (necesita `rmarkdown`, `pkgload`, `gstat`, `sp` y
+`sf`).
+
+# Uso
+
+## Instalación y datos
+
+```r
+remotes::install_github("Mendivenson/SpatFD")
+```
+
+`fda` es la única dependencia obligatoria. `gstat` y `sp` (ajuste de variogramas), `sf` (mapas) y
+`plotly` (mapas animados) están en `Suggests`: cada función que los necesita los pide con
+`requireNamespace()`.
+
+| Datos | Contenido |
+|:--|:--|
+| `air_mexico` | PM10 (13 estaciones) y NO2 (18 estaciones) por hora en Ciudad de México, sus coordenadas y el mapa `map_mexico` (`sf`) |
+| `air_bogota` | PM10 en Bogotá, con el mismo formato |
+| `vowels` | 21 sitios y cinco clases; pensado para la clasificación, que todavía no existe |
+
+## El flujo
+
+| Paso | Función | Devuelve |
+|:--|:--|:--|
+| 1. Curvas de **una** variable: suavizamiento y componentes principales | `spatfd()` | `SpatFD` |
+| 2. Variogramas de los scores, ajustados fuera del paquete | `to_gstat()` + gstat | `gstat` |
+| 3. Variables + variogramas en un modelo | `spatfd_model()` | `SpatFDmodel` |
+| Predicción de curvas en sitios nuevos o en un mapa | `predict()` | `SpatFDpred` |
+| Comparación de modelos por validación cruzada | `leave_one_out()` | `SpatFDloo` |
+| Ubicación de estaciones nuevas | `optimal_design()` | `SpatFDdesign` |
+
+Todas las clases tienen `print()` y `plot()`; `SpatFD` y `SpatFDmodel` también `summary()`.
+
+## `spatfd()`
+
+```{r spatfd}
+data(air_mexico)
+pm10 <- spatfd(pm10_mexico, coords = coords_pm10_mexico, basis = 'fourier', nbasis = 21,
+               lambda = 0.000001, nharm = 2, name = 'PM10')
+no2  <- spatfd(no2_mexico, coords = coords_no2_mexico, basis = 'fourier', nbasis = 21,
+               lambda = 0.000001, nharm = 2, name = 'NO2')
+summary(pm10)
+```
+
+```{r spatfd-plot, fig.height = 4}
+plot(pm10, mode = 'pca')
+```
+
+`dat` tiene una fila por tiempo y una columna por sitio, y opcionalmente la columna `time` (números,
+`Date` o `POSIXct`); `coords`, una fila por sitio. `name` forma los ids de los scores (`PM10.PC1`, …).
+El número de componentes se fija con `nharm` o con la varianza deseada, `var`. Los datos faltantes se
+manejan suavizando cada curva con sus tiempos observados.
+
+## Variogramas de los scores
+
+SpatFD no ajusta variogramas: `to_gstat()` exporta los scores y el ajuste se hace en gstat.
+
+Con solo 13 estaciones de PM10, los variogramas empíricos por defecto de gstat (15 intervalos, con 1 a 7
+parejas cada uno) son casi puro ruido; por eso se usan intervalos de 4.5 km hasta 27 km. Además, las
+estaciones donde se miden ambos contaminantes dan una semivarianza cruzada en distancia cero, que se
+quita antes de ajustar.
+
+Todos los variogramas usan las mismas estructuras (pepita y esférico de 20 km), así que el modelo es
+un modelo lineal de corregionalización. `PM10.PC2` se deja sin cruzados (meseta parcial cero), porque
+sus cruzados empíricos son ruido. El ajuste se hace en dos partes:
+
+```{r ajuste}
+# Corregionalización de PM10.PC1 y NO2.PC1
+g1 <- to_gstat(pm10, no2, pcs = c(PM10 = 1, NO2 = 1))
+v1 <- variogram(g1, width = 4500, cutoff = 27000)
+v1 <- v1[v1$dist > 0, ]
+lmc <- fit.lmc(v1, g1, vgm(1, 'Sph', 20000, nugget = 1), fit.method = 1, correct.diagonal = 1.01)
+
+# PM10.PC2, con las mismas estructuras
+v2  <- variogram(to_gstat(pm10), width = 4500, cutoff = 27000)
+pc2 <- fit.variogram(v2[v2$id == 'PM10.PC2', ], vgm(NA, 'Sph', 20000, NA), fit.ranges = FALSE)
+
+variogramas <- c(lmc$model, list(PM10.PC2 = pc2))
+
+# Parámetros ajustados de cada variograma
+parametros <- data.frame(id     = names(variogramas),
+                         pepita = sapply(variogramas, function(m) m$psill[m$model == 'Nug']),
+                         meseta = sapply(variogramas, function(m) m$psill[m$model == 'Sph']),
+                         rango  = 20000, row.names = NULL)
+parametros
+```
+
+## `spatfd_model()`: tres formas de dar el modelo
+
+Cada variograma se identifica por su id: `<variable>.PC<k>` (directo) o `<id1>.<id2>` (cruzado). El
+mismo modelo se puede dar de tres formas, y las tres terminan en la misma representación interna.
+
+**1. Modelos de gstat.** Un objeto `gstat` ajustado (la salida de `fit.lmc()`) o una lista con nombres
+de `variogramModel`:
+
+```{r modelo-gstat}
+modelo_gstat <- spatfd_model(pm10, no2, model = variogramas)
+```
+
+**2. Un `data.frame` del catálogo del paquete.** Una fila por estructura, con los modelos de
+`availablemodels()`; las estructuras de un mismo id se suman:
+
+```{r modelo-tabla}
+tabla <- data.frame(var   = rep(parametros$id, each = 2),
+                    model = c('nugget', 'spherical'),
+                    rango = c(NA, 20000),
+                    sigma = c(rbind(parametros$pepita, parametros$meseta)))
+head(tabla, 4)
+modelo_tabla <- spatfd_model(pm10, no2, model = tabla)
+```
+
+**3. Funciones definidas por el usuario.** Una lista con nombres de funciones de **un solo argumento, la
+distancia**: vectorizadas y con valor 0 en el origen. Es la forma más general, porque cualquier
+variograma de cualquier herramienta se puede escribir así y no depende de ningún paquete. Es la que se
+usa en el resto de la guía:
+
+```{r modelo-funciones}
+# Pepita más esférico
+pepita_esferico <- function(pepita, meseta, rango) {
+  function(h) pepita * (h > 0) + meseta * ifelse(h < rango, 1.5 * h / rango - 0.5 * (h / rango)^3, 1)
+}
+
+funciones <- Map(pepita_esferico, parametros$pepita, parametros$meseta, parametros$rango)
+names(funciones) <- parametros$id
+
+modelo <- spatfd_model(pm10, no2, model = funciones)
+summary(modelo)
+```
+
+La meseta de una función se calcula sola: aquí, `f(Inf)`. Las tres formas dan los mismos variogramas:
+
+```{r modelo-iguales}
+d <- c(0, 5000, 15000, 30000)
+evaluar <- function(m) sapply(parametros$id, function(id) get_compiled(m)$variograms[[id]](d))
+c(tabla = isTRUE(all.equal(evaluar(modelo_gstat), evaluar(modelo_tabla))),
+  funciones = isTRUE(all.equal(evaluar(modelo_gstat), evaluar(modelo))))
+```
+
+`plot()` dibuja los variogramas empíricos (puntos) y los de los modelos (líneas). Los argumentos con
+nombre van a `gstat::variogram()`:
+
+```{r modelo-plot, fig.height = 7}
+plot(modelo, width = 4500, cutoff = 27000)
+```
+
+Los variogramas directos de cada variable deben ser los de `PC1, …, PCK`, sin saltos: así se deduce
+cuántas componentes usa cada variable. Los cruzados son opcionales; sin ellos, los scores se tratan como
+independientes. El modelo debe ser válido y tener meseta. Un modelo anisotrópico da error.
+
+## `predict()`
+
+```{r predict}
+sitios <- data.frame(X = c(482000, 490000, 500000), Y = c(2140000, 2155000, 2170000),
+                     row.names = c('norte', 'centro', 'sur'))
+prediccion <- predict(modelo, sitios, method = 'scores')
+prediccion
+```
+
+```{r predict-plot, fig.height = 4}
+plot(prediccion, variable = 'PM10')
+```
+
+```{r predict-mapa, fig.height = 6}
+mapa <- predict(modelo, map_mexico, variable = 'PM10', grid_size = 1500)
+plot(mapa, time = 100)
+```
+
+Hay dos métodos. Con `'scores'`, cada score se predice con sus propios pesos y la curva se arma con los
+scores predichos. Con `'lambda'`, la curva es un promedio ponderado de las curvas observadas, con un
+peso por sitio. `variable` solo escoge qué se devuelve: la predicción siempre usa todas las variables
+del modelo.
+
+## `leave_one_out()`
+
+```{r loo}
+independientes <- spatfd_model(pm10, no2, model = funciones[c('PM10.PC1', 'PM10.PC2', 'NO2.PC1')])
+validacion <- leave_one_out(cokriging = modelo, kriging = independientes, variable = 'PM10')
+validacion
+```
+
+Cada estación se deja fuera, la variable se rehace sin ella y su curva se predice con los **mismos**
+variogramas. El error es la raíz del error cuadrático medio en el tiempo, en las unidades de los datos.
+`plot(validacion)` dibuja las curvas de error.
+
+## `optimal_design()`
+
+```{r diseno, fig.height = 6}
+set.seed(1)
+diseno <- optimal_design(modelo, k = 3, targets = map_mexico, target_size = 1000,
+                         candidate_size = 2000, progress = FALSE)
+diseno
+plot(diseno)
+```
+
+Escoge, entre los candidatos (al azar dentro del mapa o dados por el usuario), las `k` estaciones que
+minimizan la varianza de predicción total sobre los puntos objetivo. Con varias variables, la varianza
+total suma todas las variables, y cada estación nueva las mide todas.
+
+## `plot_animated()` (experimental)
+
+`plot_animated(mapa, times = 50)` convierte una predicción sobre un mapa en un gráfico de plotly con un
+*slider* de tiempo. Está en el paquete, pero no se ha validado: ver la sección de trabajo futuro.
+
+# Arquitectura
+
+## Idea general
+
+Cada variable se representa con sus primeras $K_p$ componentes principales, así que toda la
+información espacial queda en los scores. El paquete trabaja sobre ellos como campos escalares: los
+modela, los predice y vuelve a curvas al final. Las covarianzas se obtienen de los variogramas y sus
+mesetas, $C(h) = C(0) - \gamma(h)$. Las varianzas que se reportan son las del proceso truncado a $K_p$
+componentes.
+
+## Flujo interno
+
+Los recuadros verdes son funciones del paquete; el recuadro punteado es lo que se hace fuera de él.
+
+<div style="text-align: center; margin: 1.5rem 0;">
+<svg viewBox="0 0 860 660" width="100%" style="max-width: 860px; font-family: 'Segoe UI', Arial, sans-serif;" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="flecha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4D4D4D"/></marker>
+</defs>
+<g stroke="#4D4D4D" stroke-width="1.6" fill="none" marker-end="url(#flecha)">
+<line x1="430" y1="54" x2="430" y2="84"/>
+<line x1="560" y1="114" x2="608" y2="114"/>
+<line x1="725" y1="142" x2="725" y2="170"/>
+<line x1="430" y1="142" x2="430" y2="305"/>
+<polyline points="725,276 725,383 633,383"/>
+<line x1="415" y1="458" x2="415" y2="486"/>
+<line x1="150" y1="556" x2="150" y2="578"/>
+<line x1="415" y1="538" x2="415" y2="578"/>
+<line x1="700" y1="556" x2="700" y2="578"/>
+</g>
+<line x1="150" y1="556" x2="700" y2="556" stroke="#4D4D4D" stroke-width="1.6"/>
+<text x="420" y="228" font-size="13" text-anchor="end" fill="#4D4D4D">SpatFD (una o varias variables)</text>
+<rect x="270" y="10" width="320" height="44" rx="6" fill="#F2F2F2" stroke="#8A8A8A"/>
+<text x="430" y="37" font-size="14" text-anchor="middle" fill="#333">Datos: tiempos × sitios y coordenadas</text>
+<rect x="300" y="86" width="260" height="56" rx="6" fill="#EEF3EA" stroke="#4A7729" stroke-width="1.6"/>
+<text x="430" y="110" font-size="15" font-weight="bold" text-anchor="middle" fill="#4A7729">spatfd()</text>
+<text x="430" y="130" font-size="12.5" text-anchor="middle" fill="#333">suavizamiento y ACPF de una variable</text>
+<rect x="610" y="86" width="230" height="56" rx="6" fill="#FFFFFF" stroke="#8A8A8A" stroke-dasharray="6 4" stroke-width="1.4"/>
+<text x="725" y="110" font-size="15" font-weight="bold" text-anchor="middle" fill="#4D4D4D">to_gstat() + ajuste</text>
+<text x="725" y="130" font-size="12.5" text-anchor="middle" fill="#333">fuera del paquete (gstat u otro)</text>
+<rect x="610" y="172" width="230" height="104" rx="6" fill="#FFFFFF" stroke="#8A8A8A" stroke-dasharray="6 4" stroke-width="1.4"/>
+<text x="725" y="195" font-size="14" font-weight="bold" text-anchor="middle" fill="#4D4D4D">Modelo de variogramas</text>
+<text x="628" y="218" font-size="12.5" fill="#333">• gstat (fit.lmc, vgm)</text>
+<text x="628" y="240" font-size="12.5" fill="#333">• data.frame del catálogo</text>
+<text x="628" y="262" font-size="12.5" fill="#333">• funciones γ(h) del usuario</text>
+<rect x="200" y="307" width="430" height="151" rx="6" fill="#EEF3EA" stroke="#4A7729" stroke-width="1.6"/>
+<text x="415" y="331" font-size="15" font-weight="bold" text-anchor="middle" fill="#4A7729">spatfd_model()</text>
+<text x="222" y="356" font-size="12.5" fill="#333">normalize_model(): variogramas a una forma común</text>
+<text x="222" y="377" font-size="12.5" fill="#333">match_ids(), deduce_k(): ids y componentes por variable</text>
+<text x="222" y="398" font-size="12.5" fill="#333">truncate_spatfd(): copias con K componentes</text>
+<text x="222" y="419" font-size="12.5" fill="#333">check_coregionalization(): validez del modelo</text>
+<text x="222" y="440" font-size="12.5" fill="#333">scores_systems(), lambda_systems(): sistemas del solver</text>
+<rect x="305" y="488" width="220" height="50" rx="6" fill="#4A7729"/>
+<text x="415" y="509" font-size="15" font-weight="bold" text-anchor="middle" fill="#FFFFFF">SpatFDmodel</text>
+<text x="415" y="527" font-size="11.5" text-anchor="middle" fill="#FFFFFF">sistemas armados y factorizados</text>
+<rect x="35" y="580" width="230" height="64" rx="6" fill="#EEF3EA" stroke="#4A7729" stroke-width="1.6"/>
+<text x="150" y="603" font-size="15" font-weight="bold" text-anchor="middle" fill="#4A7729">predict()</text>
+<text x="150" y="623" font-size="12" text-anchor="middle" fill="#333">solver_solve(), solver_combine()</text>
+<rect x="300" y="580" width="230" height="64" rx="6" fill="#EEF3EA" stroke="#4A7729" stroke-width="1.6"/>
+<text x="415" y="603" font-size="15" font-weight="bold" text-anchor="middle" fill="#4A7729">leave_one_out()</text>
+<text x="415" y="623" font-size="12" text-anchor="middle" fill="#333">refit_without(), predict()</text>
+<rect x="585" y="580" width="230" height="64" rx="6" fill="#EEF3EA" stroke="#4A7729" stroke-width="1.6"/>
+<text x="700" y="603" font-size="15" font-weight="bold" text-anchor="middle" fill="#4A7729">optimal_design()</text>
+<text x="700" y="623" font-size="12" text-anchor="middle" fill="#333">design_cache(), búsqueda voraz</text>
+</svg>
+</div>
+
+## Objetos
+
+Todos siguen el mismo patrón: **lo que necesita el usuario va en la lista; lo que usa el paquete, en
+atributos**, que se leen solo con accesores.
+
+**`SpatFD`.** En la lista: `scores` (coordenadas y scores), `variance` y `missing`. En atributos:
+`name` y `internal`, con `coords`, `data`, `time` (como los dio el usuario), `t` (numéricos; días
+desde 1970-01-01 UTC si eran fechas), `fd` (curvas de fda), `pca` (salida de `fda::pca.fd()`) y `args`
+(argumentos del suavizamiento). Se construye con `new_spatfd()` y se lee con `get_name()`,
+`get_coords()`, `get_fd()`, `get_pca()` y `get_internal()`.
+
+**`SpatFDmodel`.** En la lista: `variance` y `variograms`. El atributo `data` guarda una copia de cada
+variable con sus $K_p$ componentes (`get_model_data()`). El atributo `internal` (`get_compiled()`)
+guarda:
+
+| Elemento | Contenido |
+|:--|:--|
+| `input` | El modelo tal como lo dio el usuario: `leave_one_out()` lo usa para rearmar el modelo |
+| `ids` | Una fila por variograma: `id`, `type`, `first` y `second` (los dos scores) |
+| `variograms`, `sills` | Por id, la función de la distancia y su meseta |
+| `scores` | Sistemas del método `scores`, uno por grupo, ya factorizados |
+| `lambda` | `domain` (intervalo de tiempo común) y `systems` del método `lambda` |
+
+```{r anatomia}
+get_compiled(modelo)$ids
+get_compiled(modelo)$sills
+```
+
+**`SpatFDpred`, `SpatFDloo`, `SpatFDdesign`** siguen el mismo patrón: resultados en la lista (`pred` y
+`var`; `summary` y `errors`; `new_stations` y `variance`) y lo necesario para graficar en atributos.
+
+## Representación común de los variogramas
+
+`normalize_model()` envía el modelo del usuario a su traductor (`from_gstat()`, `from_table()` o
+`from_functions()`), y todos devuelven lo mismo, una entrada por id:
+
+| Campo | Contenido |
+|:--|:--|
+| `variogram` | Función de la distancia que conserva la forma de `h` (vector o matriz), envuelta con `keep_shape()` |
+| `sill` | Meseta $C(0)$ |
+| `structures`, `source` | Texto para los resúmenes |
+| `lmc` | Opcional: las estructuras (modelo, rango, forma, meseta parcial), para revisar la validez del modelo de corregionalización |
+
+Así el resto del paquete no sabe de dónde vino el modelo. Los modelos de gstat se evalúan con
+`gstat::variogramLine()`, el mismo código con el que se ajustaron. El catálogo `models` (en
+`R/models.R`) reproduce los modelos de gstat más algunos propios. Para las funciones del usuario, la
+meseta se busca con `function_sill()`: primero `f(Inf)`, si no el límite numérico a grandes distancias y,
+si oscila, su promedio.
+
+## El solver de kriging
+
+Es la pieza central (`R/solver_UTILS.R`) y no depende de nada más del paquete. Trabaja con **campos**:
+lo que se predice, un score (método `scores`) o la curva de una variable (método `lambda`). Solo
+necesita los sitios observados de cada campo y una **matriz-lista** campos × campos con el variograma de
+cada pareja (`NULL` si son independientes).
+
+**El sistema.** Es el de kriging simple con la matriz de covarianzas $\mathbf C$ de las observaciones
+de todos los campos del grupo, por bloques (un bloque por pareja de campos, cada campo con sus propios
+sitios). Sin cruzado entre dos campos, su bloque es cero y el sistema se parte en grupos independientes.
+
+| Función | Qué hace |
+|:--|:--|
+| `solver_groups()` | Parte los campos en **grupos** conectados por cruzados; cada grupo se resuelve aparte |
+| `cross_dist()`, `variogram_block()` | Distancias y bloque de variogramas entre dos conjuntos de sitios |
+| `solver_system()` | Arma la matriz de un grupo, revisa que el modelo sea válido (`solver_check()`), la escala por su mayor valor y la factoriza (QR) |
+| `solver_coef()` | Resuelve con la factorización para uno o varios lados derechos |
+| `solver_solve()` | Para cada campo del grupo: pesos (observaciones × sitios nuevos) y varianza en cada sitio nuevo |
+| `solver_combine()` | La predicción: valores observados por pesos, campo por campo |
+
+**Factorizar una vez, resolver muchas.** La matriz solo depende de los sitios observados y del modelo.
+`spatfd_model()` la arma, la valida y la factoriza una sola vez; `predict()` arma los lados derechos de
+todos los sitios nuevos y los resuelve juntos. El escalado evita que `qr()` declare singulares los
+sistemas con variogramas muy grandes (scores de miles).
+
+**La matriz del sistema de un modelo.** Los sistemas de cada grupo están en
+`get_compiled(modelo)$scores`. La matriz de covarianzas se arma bloque por bloque con los variogramas y
+las mesetas del modelo:
+
+```{r matriz}
+sistema <- get_compiled(modelo)$scores[[1]]
+sistema$fields                    # Campos del grupo
+lengths(sistema$rows)             # Observaciones de cada campo (filas de la matriz)
+
+# Covarianza entre dos scores: C(h) = C(0) - gamma(h)
+covarianza <- function(modelo, a, b, p1, p2) {
+  f <- pair_variogram(modelo, a, b)
+  if (is.null(f)) return(matrix(0, nrow(p1), nrow(p2)))
+  ids <- get_compiled(modelo)$ids
+  id  <- ids$id[(ids$first == a & ids$second == b) | (ids$first == b & ids$second == a)]
+  get_compiled(modelo)$sills[[id]] - variogram_block(f, p1, p2)
+}
+
+n <- length(unlist(sistema$rows))
+C <- matrix(0, n, n)
+for (a in sistema$fields) for (b in sistema$fields) {
+  C[sistema$rows[[a]], sistema$rows[[b]]] <- covarianza(modelo, a, b, sistema$sites[[a]], sistema$sites[[b]])
+}
+dim(C)
+min(eigen(C, only.values = TRUE)$values) > 0      # Definida positiva: el modelo es válido
+```
+
+**Usar el solver en una función nueva.** Es lo que hace `predict()` por dentro: resolver los sistemas ya
+factorizados y combinar los valores observados.
+
+```{r solver}
+nuevo   <- check_newcoords(cbind(X = 490000, Y = 2155000), c('X', 'Y'))
+valores <- list(PM10.PC1 = matrix(get_pca(get_model_data(modelo)$PM10)$scores[, 1], nrow = 1),
+                NO2.PC1  = matrix(get_pca(get_model_data(modelo)$NO2)$scores[, 1], nrow = 1))
+
+solucion <- solver_solve(sistema, nuevo)
+c(a_mano  = solver_combine(sistema, solucion$PM10.PC1, valores),
+  predict = krige_scores(modelo, nuevo)$pred[1, 'PM10.PC1'])
+```
+
+**Validez.** Un modelo no válido puede dar varianzas negativas, así que se revisa al crear el modelo,
+en dos lugares. `check_coregionalization()` revisa los modelos de corregionalización, como el de
+`fit.lmc()`: es válido si en cada estructura la matriz de mesetas parciales es semidefinida positiva,
+que es el criterio de gstat. `solver_check()` revisa cualquier modelo en los sitios observados. Un
+sistema singular o casi singular, por ejemplo con sitios muy cercanos y sin pepita, produce un error que
+sugiere agregar un efecto pepita: el modelo no se cambia sin avisar.
+
+## Los dos métodos
+
+**`scores`** (`scores_systems()`, `krige_scores()`, `predict_scores()`): cada score es un campo. La
+curva se reconstruye con la media, los scores predichos y las funciones propias; su varianza es la suma
+de las de los scores.
+
+**`lambda`** (`lambda_systems()`, `predict_lambda()`): cada variable es un campo, su curva completa, con
+un peso por sitio. La covarianza entre curvas (covarianza traza) se arma con las de los scores y los
+productos internos entre funciones propias, que calcula `inner_product()` (exacto con la matriz de Gram
+si las curvas están en la misma base; si no, por cuadratura de Gauss-Legendre). Con varias variables,
+`lambda` solo predice en el intervalo de tiempo común.
+
+## Validación cruzada
+
+Para cada sitio, `refit_without()` repite `spatfd()` sin él, con los mismos argumentos y componentes.
+`align_signs()` corrige el signo de las componentes, que es arbitrario: si el producto interno con la
+componente original es negativo, se cambia el signo de la componente y de sus scores, para que los
+cruzados no cambien de sentido. Después se rearma el modelo con `internal$input` y se predice el sitio.
+Es el patrón que debe reutilizar cualquier función que necesite el modelo "sin un sitio".
+
+## Diseño óptimo
+
+Se minimiza $V = \sum_{s_0} \sigma^2(s_0)$ sobre los puntos objetivo, con la misma varianza de
+`predict()`. Esta varianza **no depende de los datos**, solo de dónde están las estaciones.
+`design_variance()` la calcula de forma exacta, rearmando el sistema con las estaciones nuevas.
+`design_cache()` la calcula rápido: la matriz del sistema con estaciones nuevas es la del modelo
+**bordeada** con filas y columnas nuevas, así que, por el complemento de Schur, lo que no cambia entre
+candidatos se calcula una sola vez reutilizando la factorización del modelo, y agregar un candidato a un
+diseño se evalúa para todos los candidatos a la vez (`block_trace()`). Es un solo camino de código para
+uno o varios campos. La versión rápida coincide con la exacta:
+
+```{r diseno-interno}
+sistemas   <- get_compiled(modelo)$scores
+objetivos  <- check_newcoords(map_grid(map_mexico, 300), c('X', 'Y'))
+set.seed(2)
+candidatos <- random_candidates(400, map_mexico, objetivos, get_coords(pm10))
+cache      <- design_cache(sistemas, candidatos, objetivos)
+c(rapida = cache$value(c(5L, 50L)), exacta = design_variance(sistemas, candidatos[c(5, 50), ], objetivos))
+```
+
+La búsqueda es voraz (`greedy_design()`) y después prueba intercambios (`exchange_design()`). Reemplazó al
+buscador original, que usaba BFGS sobre coordenadas continuas y redondeaba al final: dependía del punto de
+partida, sacaba estaciones del mapa y podía repetirlas.
+
+## Archivos
+
+| Archivo | Contenido |
+|:--|:--|
+| `spatfd.R`, `spatfd_UTILS.R`, `spatfd_METHOD.R` | `spatfd()`, `smooth_curves()` y sus métodos |
+| `utils.R` | Lo compartido: `new_spatfd()`, accesores, `as_days()`, `from_days()`, `grid_cells()`, `spatfd_list()`, `inner_product()` |
+| `to_gstat.R`, `to_gstat_UTILS.R` | `to_gstat()`, `check_pcs()` |
+| `models.R` | Catálogo `models`, `check_params()`, `availablemodels()` |
+| `spatfd_model.R`, `spatfd_model_UTILS.R`, `spatfd_model_METHOD.R` | `spatfd_model()`, traductores, ids, copias truncadas, validez, sistemas y gráfico de variogramas |
+| `solver_UTILS.R` | El solver |
+| `predict.R`, `predict_UTILS.R`, `predict_METHOD.R` | `predict()`, los dos métodos, curvas y mapas |
+| `leave_one_out.R`, `leave_one_out_UTILS.R`, `leave_one_out_METHOD.R` | Validación cruzada |
+| `optimal_design.R`, `optimal_design_UTILS.R`, `optimal_design_METHOD.R` | Diseño óptimo |
+| `plot_animated.R`, `plot_animated_UTILS.R` | Mapas animados |
+| `data_DOC.R`, `SpatFD-package_DOC.R` | Solo documentación |
+
+# Desarrollo
+
+## Filosofía
+
+Estos son los principios con los que se construyó el paquete. Lo que se agregue debería respetarlos.
+
+1. **Una variable por objeto.** Cada variable tiene sus estaciones y sus tiempos. Las variables se
+   juntan solo al modelar, que es donde sus relaciones importan.
+2. **De curvas a campos escalares.** La geoestadística funcional se reduce a geoestadística multivariada
+   sobre los scores. Lo nuevo debería trabajar sobre los scores y volver a curvas al final.
+3. **Desacoplar el ajuste.** El paquete no compite con gstat ni con geoR en ajustar variogramas: recibe
+   modelos ajustados y los traduce a una representación común. Agregar otra herramienta es agregar un
+   traductor, no tocar el solver.
+4. **Compilar una vez, resolver muchas.** El trabajo pesado y las validaciones se hacen al crear el
+   modelo. Un modelo inválido se detiene ahí, no en medio de una predicción.
+5. **Un solver genérico.** El solver no sabe si predice scores o curvas, ni cuántas variables hay.
+   Univariado y multivariado, `scores` y `lambda`, predicción, validación y diseño usan el mismo código.
+   **No se escriben ramas separadas** para el caso univariado y el multivariado.
+6. **El usuario no ve fda.** Lo funcional vive en un atributo oculto. El usuario recibe matrices y tablas
+   y nunca tiene que manipular un objeto de fda.
+7. **Avisar antes que corregir en silencio.** Un sistema singular, un modelo inválido o datos con
+   muchos faltantes producen errores o avisos claros. No se usan pseudoinversas ni se suma a la diagonal
+   sin decirlo.
+8. **Confiar en el usuario, pero revisar lo verificable.** No se comprueba que el modelo se haya
+   ajustado con esos scores; sí que los ids correspondan, que no falten componentes y que el modelo
+   sea válido.
+9. **Comparar contra referencias.** Cada cálculo se prueba contra otra implementación: el kriging contra
+   gstat, el catálogo contra `gstat::variogramLine()`, la varianza rápida del diseño contra la exacta.
+10. **Legibilidad antes que astucia.** Cada función exportada vive en su propio archivo, con sus
+    ayudantes y métodos en archivos hermanos. El código usa R base, comentarios en español y mensajes y
+    documentación en inglés.
+
+## Decisiones tomadas
+
+| Tema | Decisión | Por qué |
+|:--|:--|:--|
+| Tiempos | Las fechas se pasan a días desde 1970-01-01, siempre en UTC; el usuario sigue viendo sus tiempos | Sin horas repetidas o saltadas por el cambio de horario; fechas y fechas-hora quedan en el mismo eje |
+| Faltantes | Cada curva se suaviza con sus tiempos observados; solo se quitan los sitios sin datos; aviso por encima de 10 % | Usar todos los datos disponibles |
+| Suavizamiento | Penalización de la segunda derivada | Estándar de Ramsay y Silverman |
+| Sitios repetidos | Error en `spatfd()` | Harían singular el sistema |
+| Ajuste | Fuera del paquete; gstat en `Suggests` | Desacoplar (principio 3) |
+| Modelo | Uno por llamada a `spatfd_model()`, compilado al crearse; reemplazó a `add_model()` | Más simple; para comparar se crean varios modelos |
+| Kriging | Simple, sobre scores de media cero | Los scores están centrados por construcción |
+| Anisotropía | No soportada; error explícito | Mantener el paquete simple por ahora; el solver solo usa distancias |
+| `lambda` con varias variables | Solo en el intervalo de tiempo común | Las curvas solo se combinan donde todas existen |
+| Validación cruzada | Se rehace la variable sin el sitio y se alinean los signos; los variogramas no se reajustan | La curva que se deja fuera no debe influir en la media ni en las componentes |
+| Diseño | Candidatos discretos, búsqueda voraz e intercambios | Resultados reproducibles y dentro del mapa |
+| Diseño multivariado | Se minimiza la suma de las varianzas de todas las variables; las estaciones existentes son la unión de las de todas las variables; cada estación nueva mide todas las variables | Acordado en el proyecto |
+
+## En la práctica
+
+- `devtools::load_all()`, `devtools::document()`, `devtools::test()` y `devtools::check()`. `man/` y
+  `NAMESPACE` se generan con roxygen y no se editan a mano.
+- Convención de archivos en `R/`: `<funcion>.R` (solo la función), `<funcion>_UTILS.R` (sus ayudantes),
+  `<funcion>_METHOD.R` (sus métodos S3), `<nombre>_DOC.R` (solo documentación). Los nombres no llevan
+  espacios ni corchetes, porque `R CMD check` los rechaza y el paquete está en CRAN.
+- Las pruebas usan los ayudantes de `tests/testthat/helper-sim.R`: datos simulados, el cuadrado unitario
+  como mapa y un modelo de corregionalización de gstat.
+
+# Trabajo futuro
+
+Lo que queda pendiente y por qué no se ha logrado en este punto del desarrollo.
+
+## Simulación
+
+La versión de CRAN tenía simulación condicional y no condicional (`sim_functional_process()`), pero se
+apoyaba por completo en la simulación de gstat (`krigeSimCE` y las covarianzas de `variogramLine()`). El
+rediseño quitó a gstat como columna vertebral del paquete: gstat solo sirve para ajustar los
+variogramas, y todo lo demás se resuelve con el solver propio. La simulación no se ha implementado
+porque migrarla tal cual volvería a hacer depender el paquete de gstat, y todavía no existe una
+simulación propia sobre la representación común de los modelos.
+
+## Clasificación
+
+La versión de CRAN tenía clasificación supervisada (`gfdata()`, `gfd_clasif_data()`,
+`classification()`), y el paquete incluye los datos `vowels` pensados para ella. Depende de la
+simulación, así que no se puede migrar antes de que exista una simulación propia.
+
+## Gráficos animados
+
+`plot_animated()` existe, pero se sacó de los ejemplos porque se vieron diferencias numéricas con los
+mapas estáticos. Una revisión posterior encontró que, cuando se piden cuadros en los tiempos de los
+datos, coinciden con el mapa estático, salvo el redondeo a 4 cifras con que se guardan. Por defecto,
+sin embargo, los cuadros son tiempos equidistantes que no corresponden a tiempos observados, y eso
+probablemente explica la diferencia. Falta lo siguiente:
+
+- decidir qué tiempos usar por defecto;
+- escribir pruebas que comparen contra los mapas estáticos;
+- revisarlo con el método `lambda` en varias variables y con mapas grandes (el HTML crece con cuadros ×
+  celdas).
+
+Por eso sigue marcado como experimental.
+
+## Modelos de otros paquetes y anisotropía
+
+- **Otros paquetes.** Solo hay traductor para gstat; la versión de CRAN tenía funciones para geoR que no
+  se migraron. Mientras tanto, cualquier modelo se puede dar como función de la distancia.
+- **Anisotropía.** Se decidió no soportarla por ahora para mantener el paquete simple: toda la cadena,
+  de la representación común al solver, trabaja con distancias, y soportarla cambia esa representación.
+  Un modelo anisotrópico de gstat produce un error explícito.
+
+## Diseño óptimo
+
+- **Ponderación de variables.** Con varias variables, la varianza total suma las varianzas en las
+  unidades de cada una, así que la de mayor varianza domina el diseño. No se ha decidido si agregar
+  pesos ni cómo escogerlos.
+- **Memoria.** Con modelos de corregionalización que unen muchas componentes de varias variables, la
+  memoria crece con candidatos × puntos objetivo × (componentes del grupo)², y con los valores por
+  defecto puede no alcanzar.
+
+## Publicación
+
+El paquete todavía no reemplaza la versión de CRAN. Antes de publicarlo faltan dos cosas: vignettes
+(la sección de uso de esta guía, en inglés, es un punto de partida) y decidir qué hacer con las
+funciones de la versión anterior que no se migraron (simulación y clasificación).
+
+# Referencias {-}
+
+Bohórquez, M. P. (2025). *Geoestadística para datos espaciales, espacio-temporales y funcionales*.
+Bogotá: Editorial UNAL.
+
+Bohórquez, M., Giraldo, R. y Mateu, J. (2016). Optimal sampling for spatial prediction of functional
+data. *Statistical Methods & Applications*, 25(1), 39–54.
+
+Bohórquez, M., Giraldo, R. y Mateu, J. (2017). Multivariate functional random fields: prediction and
+optimal sampling. *Stochastic Environmental Research and Risk Assessment*, 31, 53–70.
+
+Bohórquez, M., Giraldo, R. y Mateu, J. (2021). *Geostatistical Functional Data Analysis: Theory and
+Methods*. Wiley.
+
+Pebesma, E. J. (2004). Multivariable geostatistics in S: the gstat package. *Computers & Geosciences*,
+30, 683–691.
+
+Ramsay, J. O. y Silverman, B. W. (2005). *Functional Data Analysis* (2.ª ed.). Springer.

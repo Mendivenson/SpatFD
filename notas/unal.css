@@ -1,0 +1,109 @@
+/* ===================== ESTILO UNIVERSIDAD NACIONAL DE COLOMBIA =====================
+   Versión minimalista basada en la guía de identidad visual (identidad.unal.edu.co):
+   verde como color institucional, rojo como alterno, gris y fondo blanco, tipografía
+   Ancízar. Los valores exactos de la paleta no estaban disponibles: los tonos de abajo
+   son aproximados y se cambian solo aquí. El verde se usa solo como acento. */
+
+:root {
+  --unal-verde: #4A7729;   /* Color institucional (aproximado) */
+  --unal-gris:  #4D4D4D;   /* Gris del logosímbolo (aproximado) */
+  --unal-rojo:  #A61B30;   /* Color alterno (aproximado), solo para alertas */
+  --texto:      #333333;
+  --tenue:      #8A8A8A;
+  --linea:      #E6E6E6;
+  --fondo-cod:  #F7F7F7;
+  --fondo-sub:  #ECECEC;   /* Cinta de los subtítulos */
+}
+
+/* Bootstrap 3 (el de rmarkdown) fija la letra base en 10px: todos los rem de
+   este estilo se miden sobre 16px */
+html { font-size: 16px; }
+
+body {
+  font-family: 'Ancizar Sans', 'Source Sans 3', 'Segoe UI', Arial, sans-serif;
+  color: var(--texto);
+  background: #FFFFFF;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.main-container { max-width: 860px; }
+
+/* ENCABEZADO: Cinta verde de lado a lado con el título */
+#header {
+  background: var(--unal-verde);
+  margin: 2rem 0 2.5rem;
+  padding: 1.8rem 1.5rem 1.4rem;
+}
+#header .title    { font-weight: 700; font-size: 2.4rem; color: #FFFFFF; margin: 0; }
+#header .subtitle { font-weight: 400; font-size: 1.2rem; color: #FFFFFF; opacity: 0.9; margin-top: 0.4rem; }
+#header .author, #header .date { font-size: 0.9rem; color: #FFFFFF; opacity: 0.8; margin: 0.2rem 0 0; }
+
+h1, h2, h3, h4 {
+  font-family: 'Ancizar Sans', 'Source Sans 3', 'Segoe UI', Arial, sans-serif;
+  font-weight: 600;
+  color: var(--unal-gris);
+}
+
+/* TÍTULOS DE SECCIÓN: Cinta verde. SUBTÍTULOS: Cinta gris claro */
+.main-container h1 {
+  font-size: 1.7rem;
+  color: #FFFFFF;
+  background: var(--unal-verde);
+  padding: 0.5rem 0.9rem;
+  margin-top: 3rem;
+}
+.main-container h2 {
+  font-size: 1.35rem;
+  color: var(--unal-gris);
+  background: var(--fondo-sub);
+  padding: 0.45rem 0.9rem;
+  margin-top: 2.2rem;
+}
+.main-container h1 code, .main-container h2 code {
+  font-size: inherit;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+a       { color: var(--unal-verde); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* CÓDIGO: Fondo gris tenue, sin bordes */
+pre, pre code { font-family: Consolas, 'Source Code Pro', monospace; font-size: 0.86rem; }
+pre {
+  background: var(--fondo-cod);
+  border: none;
+  border-radius: 0;
+  padding: 0.8rem 1rem;
+}
+code      { color: var(--texto); background: var(--fondo-cod); padding: 0.05rem 0.3rem; }
+pre code  { background: transparent; padding: 0; }
+
+/* NOTAS: Solo una línea de color a la izquierda */
+.nota, .alerta {
+  padding: 0.1rem 0 0.1rem 1rem;
+  margin: 1.2rem 0;
+  color: var(--unal-gris);
+}
+.nota   { border-left: 2px solid var(--unal-verde); }
+.alerta { border-left: 2px solid var(--unal-rojo); }
+
+/* TABLAS */
+table { border-collapse: collapse; }
+th { font-weight: 600; border-bottom: 1px solid var(--unal-gris) !important; background: none; }
+td, th { padding: 0.3rem 0.8rem; border-top: none !important; }
+td { border-bottom: 1px solid var(--linea); }
+
+/* ÍNDICE FLOTANTE: Sin cajas, solo el elemento activo en verde */
+.tocify { border: none; border-left: 1px solid var(--linea); border-radius: 0; }
+.tocify .list-group-item { border: none; background: none; color: var(--tenue); font-size: 0.9rem; padding: 0.25rem 0.8rem; }
+.list-group-item.active, .list-group-item.active:focus, .list-group-item.active:hover {
+  background: none;
+  color: var(--unal-verde);
+  font-weight: 600;
+  border-left: 2px solid var(--unal-verde);
+}
+
+img { max-width: 100%; }
