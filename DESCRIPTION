@@ -1,7 +1,7 @@
 Package: SpatFD
 Type: Package
 Title: Functional Geostatistics: Univariate and Multivariate Functional Spatial Prediction
-Version: 0.0.2.9000
+Version: 1.0.0
 Authors@R: c(person(given = c("Martha","Patricia"),
        family = "Bohorquez Castañeda",
        role = c("aut","cre"),
