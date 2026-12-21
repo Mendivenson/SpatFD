@@ -1,4 +1,4 @@
-# SpatFD
+# SpatFD <img src="man/figures/logo.png" align="right" height="139" alt="SpatFD logo" />
 
 **Functional Geostatistics: Univariate and Multivariate Functional Spatial Prediction and Optimal Sampling**
 
